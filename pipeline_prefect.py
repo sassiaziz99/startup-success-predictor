@@ -1,7 +1,4 @@
-"""
-pipeline_prefect.py
-Pipeline Prefect pour startup-success-predictor.
-"""
+""" pipeline_prefect.py Pipeline Prefect pour startup-success-predictor. """
 
 import argparse
 import subprocess
@@ -115,15 +112,28 @@ def flow_all():
     flow_evaluate()
 
 
+@task
+def lancer_api():
+    import subprocess
+    import sys
+    subprocess.run([
+        sys.executable, "-m", "uvicorn", "app:app",
+        "--host", "0.0.0.0", "--port", "8000"
+    ], check=True)
+
+@flow(name="api")
+def flow_api():
+    lancer_api()
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument(
-        "--flow", required=True, choices=["all", "train", "evaluate", "code"]
-    )
+    parser.add_argument("--flow", required=True, choices=["all", "train", "evaluate", "code", "api"])
     args = parser.parse_args()
-    {
-        "all": flow_all,
-        "train": flow_train,
-        "evaluate": flow_evaluate,
+    flows = {
+        "all": flow_all, 
+        "train": flow_train, 
+        "evaluate": flow_evaluate, 
         "code": flow_code,
-    }[args.flow]()
+        "api": flow_api
+    }
+    flows[args.flow]()
