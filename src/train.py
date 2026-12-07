@@ -2,14 +2,11 @@
 train.py
 Trains and evaluates classifiers to predict whether an angel-funded startup
 will go on to raise a follow-on round (series-a/b/c+).
-
-Handles class imbalance via class_weight="balanced" rather than raw accuracy,
-since accuracy alone would be misleading on a ~76/24 split (a model that
-always predicts "no follow-on" would score ~76% accuracy while being useless).
 """
-
 import joblib
 import pandas as pd
+import mlflow
+import mlflow.sklearn
 from sklearn.compose import ColumnTransformer
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.impute import SimpleImputer
@@ -32,24 +29,18 @@ TARGET = "label"
 
 
 def build_preprocessor():
-    numeric_pipeline = Pipeline(
-        [
-            ("impute", SimpleImputer(strategy="median")),
-            ("scale", StandardScaler()),
-        ]
-    )
-    categorical_pipeline = Pipeline(
-        [
-            ("impute", SimpleImputer(strategy="constant", fill_value="unknown")),
-            ("onehot", OneHotEncoder(handle_unknown="ignore")),
-        ]
-    )
-    return ColumnTransformer(
-        [
-            ("num", numeric_pipeline, NUMERIC_FEATURES),
-            ("cat", categorical_pipeline, CATEGORICAL_FEATURES),
-        ]
-    )
+    numeric_pipeline = Pipeline([
+        ("impute", SimpleImputer(strategy="median")),
+        ("scale", StandardScaler()),
+    ])
+    categorical_pipeline = Pipeline([
+        ("impute", SimpleImputer(strategy="constant", fill_value="unknown")),
+        ("onehot", OneHotEncoder(handle_unknown="ignore")),
+    ])
+    return ColumnTransformer([
+        ("num", numeric_pipeline, NUMERIC_FEATURES),
+        ("cat", categorical_pipeline, CATEGORICAL_FEATURES),
+    ])
 
 
 def evaluate(name, model, X_test, y_test):
@@ -57,9 +48,7 @@ def evaluate(name, model, X_test, y_test):
     probs = model.predict_proba(X_test)[:, 1]
 
     print(f"\n=== {name} ===")
-    print(
-        classification_report(y_test, preds, target_names=["no follow-on", "follow-on"])
-    )
+    print(classification_report(y_test, preds, target_names=["no follow-on", "follow-on"]))
     print(f"ROC-AUC: {roc_auc_score(y_test, probs):.3f}")
     print("Confusion matrix:")
     print(confusion_matrix(y_test, preds))
@@ -76,60 +65,70 @@ def main():
 
     preprocessor = build_preprocessor()
 
-    models = {
-        "Logistic Regression": LogisticRegression(
-            class_weight="balanced", max_iter=1000
-        ),
-        "Random Forest": RandomForestClassifier(
-            n_estimators=300, class_weight="balanced", random_state=42
-        ),
-    }
+    # --- DÉBUT MLFLOW ---
+    mlflow.set_experiment("Startup Success Prediction")
 
-    best_model = None
-    best_score = -1
-    best_name = None
+    with mlflow.start_run():
+        mlflow.log_param("test_size", 0.2)
+        mlflow.log_param("random_state", 42)
 
-    for name, clf in models.items():
-        pipeline = Pipeline(
-            [
+        models = {
+            "Logistic Regression": LogisticRegression(class_weight="balanced", max_iter=1000),
+            "Random Forest": RandomForestClassifier(
+                n_estimators=300, class_weight="balanced", random_state=42
+            ),
+        }
+
+        best_model = None
+        best_score = -1
+        best_name = None
+
+        for name, clf in models.items():
+            pipeline = Pipeline([
                 ("preprocess", preprocessor),
                 ("classifier", clf),
-            ]
-        )
-        pipeline.fit(X_train, y_train)
-        evaluate(name, pipeline, X_test, y_test)
+            ])
+            pipeline.fit(X_train, y_train)
+            evaluate(name, pipeline, X_test, y_test)
 
-        score = roc_auc_score(y_test, pipeline.predict_proba(X_test)[:, 1])
-        if score > best_score:
-            best_score = score
-            best_model = pipeline
-            best_name = name
+            score = roc_auc_score(y_test, pipeline.predict_proba(X_test)[:, 1])
+            mlflow.log_metric(f"{name}_roc_auc", score)
 
-    print(f"\nBest model: {best_name} (ROC-AUC: {best_score:.3f})")
-    joblib.dump(best_model, MODEL_PATH)
-    print(f"Saved best model to {MODEL_PATH}")
+            if score > best_score:
+                best_score = score
+                best_model = pipeline
+                best_name = name
 
-    # Feature importances from the Random Forest (trained separately here,
-    # regardless of which model "won", since it's the interpretable one)
-    rf_pipeline = Pipeline(
-        [
-            ("preprocess", preprocessor),
-            (
-                "classifier",
-                RandomForestClassifier(
-                    n_estimators=300, class_weight="balanced", random_state=42
-                ),
-            ),
-        ]
-    )
+        print(f"\nBest model: {best_name} (ROC-AUC: {best_score:.3f})")
+        joblib.dump(best_model, MODEL_PATH)
+        print(f"Saved best model to {MODEL_PATH}")
+
+        mlflow.log_param("best_model_name", best_name)
+        mlflow.log_metric("best_roc_auc", best_score)
+        mlflow.sklearn.log_model(
+    best_model, 
+    artifact_path="model",
+    skops_trusted_types=["numpy.dtype"]
+)
+        print("✅ Modèle sauvegardé dans MLflow !")
+    # --- FIN MLFLOW ---
+
+    # Feature importances from the Random Forest
+    rf_pipeline = Pipeline([
+        ("preprocess", preprocessor),
+        ("classifier", RandomForestClassifier(
+            n_estimators=300, class_weight="balanced", random_state=42
+        )),
+    ])
     rf_pipeline.fit(X_train, y_train)
 
     feature_names = rf_pipeline.named_steps["preprocess"].get_feature_names_out()
     importances = rf_pipeline.named_steps["classifier"].feature_importances_
 
-    importance_df = pd.DataFrame(
-        {"feature": feature_names, "importance": importances}
-    ).sort_values("importance", ascending=False)
+    importance_df = pd.DataFrame({
+        "feature": feature_names,
+        "importance": importances
+    }).sort_values("importance", ascending=False)
 
     print("\nTop 15 most important features (Random Forest):")
     print(importance_df.head(15).to_string(index=False))
