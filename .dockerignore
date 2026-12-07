@@ -1,11 +1,9 @@
 venv/
+.git/
 __pycache__/
 *.pyc
-.env
-.git/
-.gitignore
-data/
+.pytest_cache/
+mlruns/
+mlflow.db
 notebooks/
-.ipynb_checkpoints/
-*.md
-sql/ 
+data/
